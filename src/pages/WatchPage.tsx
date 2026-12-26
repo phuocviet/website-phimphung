@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
   Film,
   ArrowLeft,
@@ -8,20 +8,33 @@ import {
   Sparkles,
   Share2,
   Check,
+  Users,
 } from 'lucide-react';
 import { getMovieDetail } from '../api/client';
 import type { MovieDetail, EpisodeItem } from '../types/movie';
+import type { EpisodeSyncPayload, PartyIdentity } from '../types/watchParty';
 import { VideoPlayer } from '../components/player/VideoPlayer';
 import { EpisodeList } from '../components/player/EpisodeList';
+import { WatchPartyModal } from '../components/watch-party/WatchPartyModal';
+import type { WatchPartyModalMode } from '../components/watch-party/WatchPartyModal';
+import { WatchPartyPanel } from '../components/watch-party/WatchPartyPanel';
 import { LoadingSpinner } from '../components/common/Loading';
 import { Badge } from '../components/common/Badge';
 import { useHistory } from '../hooks/useHistory';
 import { useFavorites } from '../hooks/useFavorites';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
+import {
+  generateRoomCode,
+  getOrCreateClientTabId,
+  loadGuestProfile,
+  saveGuestProfile,
+  useWatchParty,
+} from '../hooks/useWatchParty';
 
 export function WatchPage() {
   const { slug, episodeSlug } = useParams<{ slug: string; episodeSlug?: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { saveWatchHistory } = useHistory();
   const { isFavorite, toggleFavorite } = useFavorites();
@@ -34,8 +47,80 @@ export function WatchPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [syncToast, setSyncToast] = useState<string | null>(null);
 
-  // Load movie detail
+  // Watch Party state
+  const roomParam = searchParams.get('room')?.trim().toUpperCase() || null;
+  const [createdRoomId, setCreatedRoomId] = useState<string | null>(null);
+  const [initialAllowGuestControl, setInitialAllowGuestControl] = useState(false);
+  const [guestProfile, setGuestProfile] = useState<{ name: string; avatar: string } | null>(() =>
+    loadGuestProfile()
+  );
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<WatchPartyModalMode>('manage');
+  const [dismissedJoinPrompt, setDismissedJoinPrompt] = useState(false);
+
+  const episodeSlugRef = useRef(episodeSlug);
+  episodeSlugRef.current = episodeSlug;
+  const syncToastTimerRef = useRef<number | null>(null);
+
+  const tabId = useMemo(() => getOrCreateClientTabId(), []);
+  const randomGuestName = useMemo(
+    () => `Khách #${Math.floor(100 + Math.random() * 900)}`,
+    []
+  );
+
+  const userId = user?.id;
+  const username =
+    (user?.user_metadata?.username as string | undefined)?.trim() || user?.email?.split('@')[0];
+  const userAvatar = (user?.user_metadata?.avatar as string | undefined) || 'panda';
+
+  const identity = useMemo<PartyIdentity | null>(() => {
+    if (userId && username) {
+      return {
+        id: `${userId}-${tabId}`,
+        name: username,
+        avatar: userAvatar,
+      };
+    }
+    if (guestProfile) {
+      return {
+        id: `guest-${tabId}`,
+        name: guestProfile.name,
+        avatar: guestProfile.avatar,
+      };
+    }
+    return null;
+  }, [userId, username, userAvatar, guestProfile, tabId]);
+
+  const buildWatchPath = useCallback(
+    (targetEpisodeSlug: string, roomCode: string | null) => {
+      const base = `/xem-phim/${slug}/${targetEpisodeSlug}`;
+      return roomCode ? `${base}?room=${encodeURIComponent(roomCode)}` : base;
+    },
+    [slug]
+  );
+
+  const showSyncToast = useCallback((text: string) => {
+    setSyncToast(text);
+    if (syncToastTimerRef.current !== null) {
+      window.clearTimeout(syncToastTimerRef.current);
+    }
+    syncToastTimerRef.current = window.setTimeout(() => {
+      setSyncToast(null);
+      syncToastTimerRef.current = null;
+    }, 3500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (syncToastTimerRef.current !== null) {
+        window.clearTimeout(syncToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Load movie detail (only re-fetch when movie slug changes so episode switches & Watch Party stay seamless)
   useEffect(() => {
     if (!slug) return;
     let isMounted = true;
@@ -54,12 +139,13 @@ export function WatchPage() {
           const servers = res.movie.episodes || [];
           const activeServer = servers[0];
           if (activeServer && activeServer.items.length > 0) {
-            // Find episode matching slug if provided, else default to first
             let epToPlay = activeServer.items[0];
-            if (episodeSlug) {
-              const matched = activeServer.items.find((i) => i.slug === episodeSlug);
+            const targetEpSlug = episodeSlugRef.current;
+            if (targetEpSlug) {
+              const matched = activeServer.items.find((i) => i.slug === targetEpSlug);
               if (matched) epToPlay = matched;
             }
+            setCurrentServerIndex(0);
             setCurrentEpisode(epToPlay);
           }
         } else {
@@ -78,7 +164,7 @@ export function WatchPage() {
     return () => {
       isMounted = false;
     };
-  }, [slug, episodeSlug]);
+  }, [slug]);
 
   // When episodeSlug changes in URL, update currentEpisode
   useEffect(() => {
@@ -92,6 +178,62 @@ export function WatchPage() {
       }
     }
   }, [episodeSlug, movie, currentServerIndex]);
+
+  // Prompt guest to choose nickname if opening an invite link (?room=CODE)
+  useEffect(() => {
+    if (roomParam && !identity && !dismissedJoinPrompt) {
+      setModalMode('join-prompt');
+      setModalOpen(true);
+    }
+  }, [roomParam, identity, dismissedJoinPrompt]);
+
+  // Reset dismissed prompt when room code changes
+  useEffect(() => {
+    setDismissedJoinPrompt(false);
+  }, [roomParam]);
+
+  // Handle remote episode sync from Watch Party
+  const handleRemoteEpisodeSync = useCallback(
+    (payload: EpisodeSyncPayload) => {
+      if (!movie || payload.movieSlug !== movie.slug) return;
+      const servers = movie.episodes || [];
+      const targetServerIndex =
+        payload.serverIndex >= 0 && payload.serverIndex < servers.length
+          ? payload.serverIndex
+          : 0;
+      const targetServer = servers[targetServerIndex] || servers[0];
+      if (!targetServer) return;
+
+      const matched = targetServer.items.find((item) => item.slug === payload.episodeSlug);
+      if (!matched) return;
+
+      const isDifferent =
+        targetServerIndex !== currentServerIndex || matched.slug !== currentEpisode?.slug;
+
+      setCurrentServerIndex(targetServerIndex);
+      setCurrentEpisode(matched);
+      navigate(buildWatchPath(matched.slug, roomParam), { replace: true });
+
+      if (isDifferent) {
+        showSyncToast(`🎬 ${payload.updatedBy} đã chuyển sang Tập ${matched.name}`);
+      }
+    },
+    [movie, currentServerIndex, currentEpisode?.slug, navigate, buildWatchPath, roomParam, showSyncToast]
+  );
+
+  const isPartyActive = Boolean(roomParam && identity);
+
+  const watchParty = useWatchParty({
+    roomId: isPartyActive ? roomParam : null,
+    identity: isPartyActive ? identity : null,
+    initialIsHost: Boolean(roomParam && createdRoomId === roomParam),
+    initialAllowGuestControl,
+    currentMovieSlug: movie?.slug || slug || '',
+    currentEpisodeSlug: currentEpisode?.slug || episodeSlug || '',
+    currentEpisodeName: currentEpisode?.name || '',
+    currentServerIndex,
+    onRemoteEpisodeSync: handleRemoteEpisodeSync,
+  });
 
   // Record watch history when an episode starts playing
   useEffect(() => {
@@ -109,9 +251,6 @@ export function WatchPage() {
   }, [movie, currentEpisode, saveWatchHistory]);
 
   // Share "currently watching" (public to other users) for signed-in users
-  const userId = user?.id;
-  const username =
-    (user?.user_metadata?.username as string | undefined)?.trim() || user?.email?.split('@')[0];
   useEffect(() => {
     if (!supabase || !userId || !username || !movie) return;
     supabase
@@ -124,22 +263,128 @@ export function WatchPage() {
         poster_url: movie.poster_url,
         updated_at: new Date().toISOString(),
       })
-      .then(({ error }) => {
-        if (error) console.error('Failed to publish activity', error);
+      .then(({ error: upsertError }) => {
+        if (upsertError) console.error('Failed to publish activity', upsertError);
       });
   }, [userId, username, movie]);
 
   const handleSelectEpisode = (serverIndex: number, episode: EpisodeItem) => {
+    if (!watchParty.canControlEpisode) return;
     setCurrentServerIndex(serverIndex);
     setCurrentEpisode(episode);
-    navigate(`/xem-phim/${slug}/${episode.slug}`, { replace: true });
+    navigate(buildWatchPath(episode.slug, isPartyActive ? roomParam : null), { replace: true });
+    if (isPartyActive) {
+      watchParty.broadcastEpisodeChange(episode.slug, episode.name, serverIndex);
+    }
     window.scrollTo({ top: 100, behavior: 'smooth' });
+  };
+
+  const handleSelectServer = (serverIndex: number) => {
+    if (!movie || !watchParty.canControlEpisode) return;
+    const server = movie.episodes?.[serverIndex];
+    if (!server || server.items.length === 0) return;
+    const sameEp = server.items.find((item) => item.slug === currentEpisode?.slug);
+    handleSelectEpisode(serverIndex, sameEp || server.items[0]);
+  };
+
+  const handlePrevEpisode = () => {
+    if (!movie || !watchParty.canControlEpisode) return;
+    const activeServer = movie.episodes?.[currentServerIndex] || movie.episodes?.[0];
+    if (!activeServer) return;
+    const idx = activeServer.items.findIndex((ep) => ep.slug === currentEpisode?.slug);
+    if (idx > 0) {
+      handleSelectEpisode(currentServerIndex, activeServer.items[idx - 1]);
+    }
+  };
+
+  const handleNextEpisode = () => {
+    if (!movie || !watchParty.canControlEpisode) return;
+    const activeServer = movie.episodes?.[currentServerIndex] || movie.episodes?.[0];
+    if (!activeServer) return;
+    const idx = activeServer.items.findIndex((ep) => ep.slug === currentEpisode?.slug);
+    if (idx >= 0 && idx < activeServer.items.length - 1) {
+      handleSelectEpisode(currentServerIndex, activeServer.items[idx + 1]);
+    }
+  };
+
+  const handleOpenWatchParty = () => {
+    if (roomParam && !identity) {
+      setModalMode('join-prompt');
+    } else {
+      setModalMode('manage');
+    }
+    setModalOpen(true);
+  };
+
+  const handleCreateRoom = ({
+    allowGuestControl: allowGuests,
+    guestProfile: profileInput,
+  }: {
+    allowGuestControl: boolean;
+    guestProfile?: { name: string; avatar: string };
+  }) => {
+    if (profileInput) {
+      saveGuestProfile(profileInput);
+      setGuestProfile(profileInput);
+    }
+    const newCode = generateRoomCode();
+    setInitialAllowGuestControl(allowGuests);
+    setCreatedRoomId(newCode);
+    const targetEp = currentEpisode?.slug || episodeSlug;
+    const nextUrl = targetEp
+      ? buildWatchPath(targetEp, newCode)
+      : `/xem-phim/${slug}?room=${encodeURIComponent(newCode)}`;
+    navigate(nextUrl, { replace: true });
+    setModalMode('manage');
+  };
+
+  const handleJoinRoomByCode = (
+    code: string,
+    profileInput?: { name: string; avatar: string }
+  ) => {
+    if (profileInput) {
+      saveGuestProfile(profileInput);
+      setGuestProfile(profileInput);
+    }
+    setCreatedRoomId(null);
+    setInitialAllowGuestControl(false);
+    const targetEp = currentEpisode?.slug || episodeSlug;
+    const nextUrl = targetEp
+      ? buildWatchPath(targetEp, code)
+      : `/xem-phim/${slug}?room=${encodeURIComponent(code)}`;
+    navigate(nextUrl, { replace: true });
+    setModalOpen(false);
+  };
+
+  const handleConfirmJoinGuest = (profile: { name: string; avatar: string }) => {
+    saveGuestProfile(profile);
+    setGuestProfile(profile);
+    setModalOpen(false);
+  };
+
+  const handleCancelJoinPrompt = () => {
+    setDismissedJoinPrompt(true);
+    setModalOpen(false);
+    const targetEp = currentEpisode?.slug || episodeSlug;
+    navigate(targetEp ? `/xem-phim/${slug}/${targetEp}` : `/xem-phim/${slug}`, {
+      replace: true,
+    });
+  };
+
+  const handleLeaveRoom = () => {
+    setCreatedRoomId(null);
+    setInitialAllowGuestControl(false);
+    setModalOpen(false);
+    const targetEp = currentEpisode?.slug || episodeSlug;
+    navigate(targetEp ? `/xem-phim/${slug}/${targetEp}` : `/xem-phim/${slug}`, {
+      replace: true,
+    });
   };
 
   const handleShare = () => {
     navigator.clipboard.writeText(window.location.href);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
+    window.setTimeout(() => setCopied(false), 2500);
   };
 
   if (loading) {
@@ -160,7 +405,7 @@ export function WatchPage() {
         <p className="text-sm text-zinc-400">{error || 'Nguồn phát hiện không khả dụng.'}</p>
         <button
           onClick={() => navigate(-1)}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-sm font-semibold text-white"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-sm font-semibold text-white cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
           Quay lại
@@ -174,12 +419,33 @@ export function WatchPage() {
     ? `${movie.name} - Tập ${currentEpisode.name}`
     : movie.name;
 
+  const activeServer = movie.episodes?.[currentServerIndex] || movie.episodes?.[0];
+  const episodes = activeServer?.items || [];
+  const currentEpIndex = episodes.findIndex((ep) => ep.slug === currentEpisode?.slug);
+  const hasPrevEpisode = currentEpIndex > 0;
+  const hasNextEpisode = currentEpIndex >= 0 && currentEpIndex < episodes.length - 1;
+
+  const inviteUrl = roomParam
+    ? `${window.location.origin}/xem-phim/${movie.slug}${
+        currentEpisode ? `/${currentEpisode.slug}` : ''
+      }?room=${encodeURIComponent(roomParam)}`
+    : '';
+
+  const showSideBySideParty = isPartyActive && !isCinemaMode;
+
   return (
     <div
       className={`pt-20 pb-20 transition-all duration-300 ${
         isCinemaMode ? 'bg-black/95' : ''
       }`}
     >
+      {/* Sync Toast Notification */}
+      {syncToast && (
+        <div className="fixed top-20 right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-zinc-900/95 border border-rose-500/40 text-xs font-semibold text-white shadow-2xl shadow-black/70 backdrop-blur-md">
+          {syncToast}
+        </div>
+      )}
+
       <div
         className={`mx-auto px-4 sm:px-6 lg:px-8 space-y-6 transition-all duration-300 ${
           isCinemaMode ? 'max-w-[1550px]' : 'max-w-7xl'
@@ -207,8 +473,25 @@ export function WatchPage() {
 
           <div className="flex items-center gap-2 flex-shrink-0">
             <button
+              type="button"
+              onClick={handleOpenWatchParty}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                isPartyActive
+                  ? 'bg-rose-600/20 border-rose-500/60 text-rose-300 hover:bg-rose-600/30'
+                  : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-white hover:bg-zinc-800'
+              }`}
+              title="Tạo hoặc quản lý phòng Cùng xem"
+            >
+              <Users className="w-4 h-4" />
+              <span className="hidden sm:inline">
+                {isPartyActive ? `Phòng (${watchParty.members.length})` : 'Cùng xem'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => toggleFavorite(movie)}
-              className={`p-2 rounded-xl border transition-colors ${
+              className={`p-2 rounded-xl border transition-colors cursor-pointer ${
                 isFav
                   ? 'bg-rose-600 border-rose-500 text-white'
                   : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
@@ -219,8 +502,9 @@ export function WatchPage() {
             </button>
 
             <button
+              type="button"
               onClick={handleShare}
-              className="p-2 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-white transition-colors"
+              className="p-2 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-white transition-colors cursor-pointer"
               title="Chia sẻ link tập này"
             >
               {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Share2 className="w-4 h-4" />}
@@ -228,15 +512,70 @@ export function WatchPage() {
           </div>
         </div>
 
-        {/* Video Player Box */}
-        <VideoPlayer
-          embedUrl={currentEpisode?.embed || ''}
-          title={playerTitle}
-          isCinemaMode={isCinemaMode}
-          onToggleCinemaMode={() => setIsCinemaMode(!isCinemaMode)}
-        />
+        {/* Video Player (+ Watch Party Panel side-by-side on desktop when active) */}
+        {showSideBySideParty ? (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            <div className="lg:col-span-8">
+              <VideoPlayer
+                embedUrl={currentEpisode?.embed || ''}
+                title={playerTitle}
+                isCinemaMode={isCinemaMode}
+                onToggleCinemaMode={() => setIsCinemaMode(!isCinemaMode)}
+                servers={movie.episodes || []}
+                currentServerIndex={currentServerIndex}
+                onSelectServer={handleSelectServer}
+                hasPrevEpisode={hasPrevEpisode}
+                hasNextEpisode={hasNextEpisode}
+                onPrevEpisode={handlePrevEpisode}
+                onNextEpisode={handleNextEpisode}
+                canChangeEpisode={watchParty.canControlEpisode}
+                isInWatchParty={isPartyActive}
+                watchPartyCount={watchParty.members.length}
+                onOpenWatchParty={handleOpenWatchParty}
+                reactions={watchParty.reactions}
+              />
+            </div>
+            <div className="lg:col-span-4 lg:relative">
+              <div className="lg:absolute lg:inset-0">
+                <WatchPartyPanel
+                  roomId={roomParam!}
+                  inviteUrl={inviteUrl}
+                  isConnected={watchParty.isConnected}
+                  isHost={watchParty.isHost}
+                  allowGuestControl={watchParty.allowGuestControl}
+                  myId={identity?.id ?? null}
+                  members={watchParty.members}
+                  messages={watchParty.messages}
+                  onSendMessage={watchParty.sendChatMessage}
+                  onSendReaction={watchParty.sendReaction}
+                  onToggleAllowGuestControl={watchParty.toggleAllowGuestControl}
+                  onLeaveRoom={handleLeaveRoom}
+                />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <VideoPlayer
+            embedUrl={currentEpisode?.embed || ''}
+            title={playerTitle}
+            isCinemaMode={isCinemaMode}
+            onToggleCinemaMode={() => setIsCinemaMode(!isCinemaMode)}
+            servers={movie.episodes || []}
+            currentServerIndex={currentServerIndex}
+            onSelectServer={handleSelectServer}
+            hasPrevEpisode={hasPrevEpisode}
+            hasNextEpisode={hasNextEpisode}
+            onPrevEpisode={handlePrevEpisode}
+            onNextEpisode={handleNextEpisode}
+            canChangeEpisode={watchParty.canControlEpisode}
+            isInWatchParty={isPartyActive}
+            watchPartyCount={watchParty.members.length}
+            onOpenWatchParty={handleOpenWatchParty}
+            reactions={watchParty.reactions}
+          />
+        )}
 
-        {/* Grid: Episode List & Movie Quick Info */}
+        {/* Grid: Episode List & Movie Quick Info (or Watch Party Panel in Cinema Mode) */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 pt-2">
           {/* Episode List (Takes 2 cols on lg) */}
           <div className="lg:col-span-2 space-y-6">
@@ -245,6 +584,7 @@ export function WatchPage() {
               currentServerIndex={currentServerIndex}
               currentEpisode={currentEpisode}
               onSelectEpisode={handleSelectEpisode}
+              canChangeEpisode={watchParty.canControlEpisode}
             />
 
             {/* Note & Tip for Streaming */}
@@ -254,13 +594,36 @@ export function WatchPage() {
                 <span>Mẹo xem phim mượt mà:</span>
               </div>
               <p>
-                Nếu video bị đứng hoặc tải chậm, bạn có thể nhấn nút <strong className="text-zinc-300">Tải lại</strong> trên thanh công cụ phát hoặc chọn máy chủ/nguồn phát khác nếu có.
+                Nếu video bị đứng hoặc tải chậm, bạn có thể nhấn nút{' '}
+                <strong className="text-zinc-300">Tải lại</strong> hoặc chuyển sang máy chủ/nguồn phát khác ngay trên thanh công cụ dưới khung phim.
+              </p>
+              <p>
+                Trang web hoàn toàn <strong className="text-zinc-300">không chặn trình duyệt có AdBlock</strong>. Bạn có thể bật nút <strong className="text-zinc-300">Chặn Pop-up</strong> để hạn chế tự mở tab quảng cáo (và tắt lại nếu nguồn phát báo lỗi sandbox).
               </p>
             </div>
           </div>
 
-          {/* Quick Movie Info Sidebar */}
+          {/* Sidebar: Watch Party Panel in Cinema Mode + Quick Movie Info */}
           <div className="space-y-4">
+            {isPartyActive && isCinemaMode && (
+              <div className="h-[460px]">
+                <WatchPartyPanel
+                  roomId={roomParam!}
+                  inviteUrl={inviteUrl}
+                  isConnected={watchParty.isConnected}
+                  isHost={watchParty.isHost}
+                  allowGuestControl={watchParty.allowGuestControl}
+                  myId={identity?.id ?? null}
+                  members={watchParty.members}
+                  messages={watchParty.messages}
+                  onSendMessage={watchParty.sendChatMessage}
+                  onSendReaction={watchParty.sendReaction}
+                  onToggleAllowGuestControl={watchParty.toggleAllowGuestControl}
+                  onLeaveRoom={handleLeaveRoom}
+                />
+              </div>
+            )}
+
             <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800/80 p-5 space-y-4">
               <div className="flex gap-4 items-start">
                 <img
@@ -324,6 +687,27 @@ export function WatchPage() {
           </div>
         </div>
       </div>
+
+      {/* Watch Party Create / Manage / Join Modal */}
+      <WatchPartyModal
+        isOpen={modalOpen}
+        mode={modalMode}
+        roomId={roomParam}
+        inviteUrl={inviteUrl}
+        isHost={watchParty.isHost}
+        allowGuestControl={watchParty.allowGuestControl}
+        membersCount={watchParty.members.length}
+        isLoggedIn={Boolean(user)}
+        defaultGuestName={guestProfile?.name || randomGuestName}
+        defaultGuestAvatar={guestProfile?.avatar || 'panda'}
+        onClose={() => setModalOpen(false)}
+        onCreateRoom={handleCreateRoom}
+        onJoinRoomByCode={handleJoinRoomByCode}
+        onConfirmJoinGuest={handleConfirmJoinGuest}
+        onCancelJoinPrompt={handleCancelJoinPrompt}
+        onToggleAllowGuestControl={watchParty.toggleAllowGuestControl}
+        onLeaveRoom={handleLeaveRoom}
+      />
     </div>
   );
 }

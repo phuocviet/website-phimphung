@@ -129,4 +129,41 @@
   }
 }
 
+/* Watch Party Floating Emoji Reactions */
+@keyframes float-reaction {
+  0% {
+    opacity: 0;
+    transform: translateY(0) translateX(0) scale(0.5);
+  }
+  12% {
+    opacity: 1;
+    transform: translateY(-24px) translateX(-6px) scale(1.15);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-96px) translateX(8px) scale(1.05);
+  }
+  70% {
+    opacity: 0.85;
+    transform: translateY(-165px) translateX(-5px) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-230px) translateX(4px) scale(0.95);
+  }
+}
+
+.floating-reaction {
+  animation: float-reaction 2.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .floating-reaction {
+    animation: none;
+    opacity: 0;
+  }
+}
+
+
 
