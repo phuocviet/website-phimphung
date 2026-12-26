@@ -77,7 +77,7 @@ export function HomePage() {
       <HeroBanner movies={newThisWeek} />
 
       {/* Movie Horizontal Carousels */}
-      <div className="px-4 sm:px-8 lg:px-12 -mt-4 sm:-mt-8 md:-mt-12 relative z-20 pb-20 sm:pb-16 space-y-8 sm:space-y-10">
+      <div className="px-4 sm:px-8 lg:px-12 pt-4 sm:pt-6 relative z-20 pb-20 sm:pb-16 space-y-8 sm:space-y-10">
         {/* Row 0: Personalized saved movies (Supabase, per user) + what others are watching */}
         <SavedMoviesSection />
         <WatchingBubbles />

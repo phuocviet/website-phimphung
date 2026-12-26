@@ -9,8 +9,14 @@ import {
   Share2,
   Check,
   Users,
+  PanelRightClose,
+  MessageSquare,
 } from 'lucide-react';
 import { getMovieDetail } from '../api/client';
+import { findHlsServers, matchHlsEpisode } from '../api/hlsSource';
+import type { HlsServer } from '../api/hlsSource';
+import { usePlaybackSync } from '../hooks/usePlaybackSync';
+import type { PlaybackSyncPayload } from '../types/watchParty';
 import type { MovieDetail, EpisodeItem } from '../types/movie';
 import type { EpisodeSyncPayload, PartyIdentity } from '../types/watchParty';
 import { VideoPlayer } from '../components/player/VideoPlayer';
@@ -18,6 +24,8 @@ import { EpisodeList } from '../components/player/EpisodeList';
 import { WatchPartyModal } from '../components/watch-party/WatchPartyModal';
 import type { WatchPartyModalMode } from '../components/watch-party/WatchPartyModal';
 import { WatchPartyPanel } from '../components/watch-party/WatchPartyPanel';
+import { WatchPartyGuideModal } from '../components/watch-party/WatchPartyGuideModal';
+import { getCookie, setCookie } from '../utils/cookies';
 import { LoadingSpinner } from '../components/common/Loading';
 import { Badge } from '../components/common/Badge';
 import { useHistory } from '../hooks/useHistory';
@@ -59,6 +67,24 @@ export function WatchPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<WatchPartyModalMode>('manage');
   const [dismissedJoinPrompt, setDismissedJoinPrompt] = useState(false);
+
+  // Fullscreen + Chat state for Watch Party
+  const partyContainerRef = useRef<HTMLDivElement>(null);
+  const [isPartyFullscreen, setIsPartyFullscreen] = useState(false);
+  const [showFullscreenChat, setShowFullscreenChat] = useState(true);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const prevMsgCountRef = useRef(0);
+  const [guideModalOpen, setGuideModalOpen] = useState(false);
+
+  // Direct HLS source (enables automatic Play/Pause/Seek sync in Watch Party)
+  const [hlsServers, setHlsServers] = useState<HlsServer[] | null>(null);
+  const [preferEmbed, setPreferEmbed] = useState(false);
+  const [failedHlsUrl, setFailedHlsUrl] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const remotePlaybackHandlerRef = useRef<((p: PlaybackSyncPayload) => void) | null>(null);
+  const playbackStateGetterRef = useRef<(() => { time: number; paused: boolean } | null) | null>(
+    null
+  );
 
   const episodeSlugRef = useRef(episodeSlug);
   episodeSlugRef.current = episodeSlug;
@@ -223,6 +249,19 @@ export function WatchPage() {
 
   const isPartyActive = Boolean(roomParam && identity);
 
+  // Show first-time Full + Chat guide popup when entering Watch Party (stored in cookie)
+  useEffect(() => {
+    if (!isPartyActive) return;
+    if (!getCookie('phem_wp_fs_guide_seen')) {
+      setGuideModalOpen(true);
+    }
+  }, [isPartyActive]);
+
+  const handleDismissGuide = useCallback(() => {
+    setCookie('phem_wp_fs_guide_seen', '1', 365);
+    setGuideModalOpen(false);
+  }, []);
+
   const watchParty = useWatchParty({
     roomId: isPartyActive ? roomParam : null,
     identity: isPartyActive ? identity : null,
@@ -233,7 +272,96 @@ export function WatchPage() {
     currentEpisodeName: currentEpisode?.name || '',
     currentServerIndex,
     onRemoteEpisodeSync: handleRemoteEpisodeSync,
+    onRemoteTimerNotice: showSyncToast,
+    onRemotePlayback: (payload) => remotePlaybackHandlerRef.current?.(payload),
+    getPlaybackState: () => playbackStateGetterRef.current?.() ?? null,
   });
+
+  // Look up a direct HLS source for this movie
+  useEffect(() => {
+    if (!movie) return;
+    let cancelled = false;
+    setHlsServers(null);
+    setFailedHlsUrl(null);
+    findHlsServers(movie).then((servers) => {
+      if (!cancelled) setHlsServers(servers);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [movie]);
+
+  const totalCatalogEpisodes =
+    (movie?.episodes?.[currentServerIndex] || movie?.episodes?.[0])?.items.length ?? 0;
+  const matchedHls =
+    hlsServers && currentEpisode
+      ? matchHlsEpisode(hlsServers, currentServerIndex, currentEpisode, totalCatalogEpisodes)
+      : null;
+  const hlsAvailable = Boolean(matchedHls && matchedHls.m3u8 !== failedHlsUrl);
+  const activeHlsUrl = hlsAvailable && !preferEmbed ? matchedHls!.m3u8 : null;
+  const isAutoSyncActive = isPartyActive && Boolean(activeHlsUrl);
+
+  const playbackSync = usePlaybackSync({
+    videoRef,
+    enabled: isAutoSyncActive,
+    canControl: watchParty.canControlEpisode,
+    isHost: watchParty.isHost,
+    episodeSlug: currentEpisode?.slug || '',
+    broadcast: watchParty.broadcastPlayback,
+  });
+
+  useEffect(() => {
+    remotePlaybackHandlerRef.current = playbackSync.applyRemote;
+    playbackStateGetterRef.current = playbackSync.getLocalState;
+  }, [playbackSync.applyRemote, playbackSync.getLocalState]);
+
+  // Sync isPartyFullscreen with browser Fullscreen API (handles Esc key)
+  useEffect(() => {
+    const handleFsChange = () => {
+      const active = document.fullscreenElement === partyContainerRef.current;
+      setIsPartyFullscreen(active);
+      if (active) {
+        setShowFullscreenChat(true);
+        setUnreadCount(0);
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    return () => document.removeEventListener('fullscreenchange', handleFsChange);
+  }, []);
+
+  // Track unread messages while chat sidebar is hidden inside fullscreen
+  useEffect(() => {
+    const count = watchParty.messages.length;
+    if (isPartyFullscreen && !showFullscreenChat && count > prevMsgCountRef.current) {
+      const newMsgs = watchParty.messages
+        .slice(prevMsgCountRef.current)
+        .filter((m) => !m.isSystem && m.senderId !== identity?.id).length;
+      if (newMsgs > 0) {
+        setUnreadCount((prev) => prev + newMsgs);
+      }
+    }
+    prevMsgCountRef.current = count;
+  }, [watchParty.messages, isPartyFullscreen, showFullscreenChat, identity?.id]);
+
+  const handleTogglePartyFullscreen = useCallback(async () => {
+    try {
+      if (document.fullscreenElement === partyContainerRef.current) {
+        await document.exitFullscreen();
+      } else if (partyContainerRef.current?.requestFullscreen) {
+        await partyContainerRef.current.requestFullscreen();
+      }
+    } catch (err) {
+      console.error('Failed to toggle fullscreen:', err);
+    }
+  }, []);
+
+  const handleToggleFullscreenChat = useCallback(() => {
+    setShowFullscreenChat((prev) => {
+      const next = !prev;
+      if (next) setUnreadCount(0);
+      return next;
+    });
+  }, []);
 
   // Record watch history when an episode starts playing
   useEffect(() => {
@@ -433,6 +561,26 @@ export function WatchPage() {
 
   const showSideBySideParty = isPartyActive && !isCinemaMode;
 
+  const hlsPlayerProps = {
+    hlsUrl: activeHlsUrl,
+    hlsAvailable,
+    onToggleSource: () => setPreferEmbed((prev) => !prev),
+    videoRef,
+    onVideoPlay: playbackSync.handleLocalPlay,
+    onVideoPause: playbackSync.handleLocalPause,
+    onVideoSeeked: playbackSync.handleLocalSeeked,
+    onVideoLoadedMetadata: playbackSync.handleLoadedMetadata,
+    onHlsFatalError: () => {
+      if (activeHlsUrl) {
+        setFailedHlsUrl(activeHlsUrl);
+        showSyncToast('⚠️ Nguồn HLS lỗi, đã chuyển về nguồn Embed');
+      }
+    },
+    isAutoSyncActive,
+    needsUserGesture: playbackSync.needsUserGesture,
+    onResolveUserGesture: playbackSync.resolveUserGesture,
+  };
+
   return (
     <div
       className={`pt-20 pb-20 transition-all duration-300 ${
@@ -512,10 +660,27 @@ export function WatchPage() {
           </div>
         </div>
 
-        {/* Video Player (+ Watch Party Panel side-by-side on desktop when active) */}
-        {showSideBySideParty ? (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-            <div className="lg:col-span-8">
+        {/* Video Player (+ Watch Party Panel side-by-side & Fullscreen+Chat support) */}
+        {isPartyActive ? (
+          <div
+            ref={partyContainerRef}
+            className={
+              isPartyFullscreen
+                ? 'flex h-screen w-screen bg-black overflow-hidden relative'
+                : showSideBySideParty
+                ? 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch'
+                : 'block'
+            }
+          >
+            <div
+              className={
+                isPartyFullscreen
+                  ? 'relative flex-1 min-w-0 h-full'
+                  : showSideBySideParty
+                  ? 'lg:col-span-8'
+                  : 'w-full'
+              }
+            >
               <VideoPlayer
                 embedUrl={currentEpisode?.embed || ''}
                 title={playerTitle}
@@ -533,10 +698,43 @@ export function WatchPage() {
                 watchPartyCount={watchParty.members.length}
                 onOpenWatchParty={handleOpenWatchParty}
                 reactions={watchParty.reactions}
+                {...hlsPlayerProps}
+                isPartyFullscreen={isPartyFullscreen}
+                onTogglePartyFullscreen={handleTogglePartyFullscreen}
+                fillHeight={isPartyFullscreen}
+                countdown={watchParty.countdown}
               />
+
+              {/* Floating toggle button inside Fullscreen to show/hide chat sidebar */}
+              {isPartyFullscreen && (
+                <button
+                  type="button"
+                  onClick={handleToggleFullscreenChat}
+                  title={showFullscreenChat ? 'Ẩn box chat' : 'Hiện box chat'}
+                  className="absolute top-4 right-4 z-30 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-zinc-950/85 hover:bg-zinc-900 border border-white/15 hover:border-[#e50914]/60 text-xs font-semibold text-white backdrop-blur-md shadow-lg transition-all cursor-pointer"
+                >
+                  {showFullscreenChat ? (
+                    <>
+                      <PanelRightClose className="w-3.5 h-3.5" />
+                      <span>Ẩn chat</span>
+                    </>
+                  ) : (
+                    <>
+                      <MessageSquare className="w-3.5 h-3.5 text-[#e50914]" />
+                      <span>Hiện chat</span>
+                      {unreadCount > 0 && (
+                        <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-[#e50914] text-white text-[10px] font-bold leading-none">
+                          {unreadCount > 9 ? '9+' : unreadCount}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </button>
+              )}
             </div>
-            <div className="lg:col-span-4 lg:relative">
-              <div className="lg:absolute lg:inset-0">
+
+            {isPartyFullscreen && showFullscreenChat && (
+              <div className="w-[330px] xl:w-[370px] h-full flex-shrink-0 border-l border-zinc-800/80 bg-zinc-950 p-2">
                 <WatchPartyPanel
                   roomId={roomParam!}
                   inviteUrl={inviteUrl}
@@ -550,9 +748,44 @@ export function WatchPage() {
                   onSendReaction={watchParty.sendReaction}
                   onToggleAllowGuestControl={watchParty.toggleAllowGuestControl}
                   onLeaveRoom={handleLeaveRoom}
+                  isTimerRunning={watchParty.isTimerRunning}
+                  elapsedSeconds={watchParty.elapsedSeconds}
+                  onStartCountdown={watchParty.startSyncCountdown}
+                  onPauseTimer={watchParty.pauseRoomTimer}
+                  onResumeTimer={watchParty.resumeRoomTimer}
+                  onSeekTimer={watchParty.seekRoomTimer}
+                  onResetTimer={watchParty.resetRoomTimer} autoSyncActive={isAutoSyncActive}
                 />
               </div>
-            </div>
+            )}
+
+            {!isPartyFullscreen && showSideBySideParty && (
+              <div className="lg:col-span-4 lg:relative">
+                <div className="lg:absolute lg:inset-0">
+                  <WatchPartyPanel
+                    roomId={roomParam!}
+                    inviteUrl={inviteUrl}
+                    isConnected={watchParty.isConnected}
+                    isHost={watchParty.isHost}
+                    allowGuestControl={watchParty.allowGuestControl}
+                    myId={identity?.id ?? null}
+                    members={watchParty.members}
+                    messages={watchParty.messages}
+                    onSendMessage={watchParty.sendChatMessage}
+                    onSendReaction={watchParty.sendReaction}
+                    onToggleAllowGuestControl={watchParty.toggleAllowGuestControl}
+                    onLeaveRoom={handleLeaveRoom}
+                    isTimerRunning={watchParty.isTimerRunning}
+                    elapsedSeconds={watchParty.elapsedSeconds}
+                    onStartCountdown={watchParty.startSyncCountdown}
+                    onPauseTimer={watchParty.pauseRoomTimer}
+                    onResumeTimer={watchParty.resumeRoomTimer}
+                    onSeekTimer={watchParty.seekRoomTimer}
+                    onResetTimer={watchParty.resetRoomTimer} autoSyncActive={isAutoSyncActive}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <VideoPlayer
@@ -572,6 +805,7 @@ export function WatchPage() {
             watchPartyCount={watchParty.members.length}
             onOpenWatchParty={handleOpenWatchParty}
             reactions={watchParty.reactions}
+                {...hlsPlayerProps}
           />
         )}
 
@@ -620,6 +854,13 @@ export function WatchPage() {
                   onSendReaction={watchParty.sendReaction}
                   onToggleAllowGuestControl={watchParty.toggleAllowGuestControl}
                   onLeaveRoom={handleLeaveRoom}
+                  isTimerRunning={watchParty.isTimerRunning}
+                  elapsedSeconds={watchParty.elapsedSeconds}
+                  onStartCountdown={watchParty.startSyncCountdown}
+                  onPauseTimer={watchParty.pauseRoomTimer}
+                  onResumeTimer={watchParty.resumeRoomTimer}
+                  onSeekTimer={watchParty.seekRoomTimer}
+                  onResetTimer={watchParty.resetRoomTimer} autoSyncActive={isAutoSyncActive}
                 />
               </div>
             )}
@@ -707,6 +948,12 @@ export function WatchPage() {
         onCancelJoinPrompt={handleCancelJoinPrompt}
         onToggleAllowGuestControl={watchParty.toggleAllowGuestControl}
         onLeaveRoom={handleLeaveRoom}
+      />
+
+      {/* First-time Watch Party Full + Chat Guide Popup */}
+      <WatchPartyGuideModal
+        isOpen={guideModalOpen}
+        onDismiss={handleDismissGuide}
       />
     </div>
   );

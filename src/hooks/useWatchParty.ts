@@ -7,7 +7,11 @@ import type {
   PartyChatMessage,
   PartyIdentity,
   PartyMember,
+  PlaybackAction,
+  PlaybackSyncPayload,
   RoomSettingsPayload,
+  RoomTimerState,
+  TimerSyncPayload,
   WatchPartyRole,
 } from '../types/watchParty';
 
@@ -88,6 +92,21 @@ function createSystemMessage(text: string): PartyChatMessage {
   };
 }
 
+function formatSyncTime(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return hours > 0 ? `${hours}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+function computeElapsedSeconds(state: RoomTimerState, nowMs = Date.now()): number {
+  if (!state.isRunning || !state.referenceTime) return Math.max(0, state.positionSec);
+  const delta = Math.max(0, (nowMs - state.referenceTime) / 1000);
+  return state.positionSec + delta;
+}
+
 interface UseWatchPartyOptions {
   roomId: string | null;
   identity: PartyIdentity | null;
@@ -98,6 +117,9 @@ interface UseWatchPartyOptions {
   currentEpisodeName: string;
   currentServerIndex: number;
   onRemoteEpisodeSync: (payload: EpisodeSyncPayload) => void;
+  onRemoteTimerNotice?: (message: string) => void;
+  onRemotePlayback?: (payload: PlaybackSyncPayload) => void;
+  getPlaybackState?: () => { time: number; paused: boolean } | null;
 }
 
 export function useWatchParty({
@@ -110,6 +132,9 @@ export function useWatchParty({
   currentEpisodeName,
   currentServerIndex,
   onRemoteEpisodeSync,
+  onRemoteTimerNotice,
+  onRemotePlayback,
+  getPlaybackState,
 }: UseWatchPartyOptions) {
   const [isConnected, setIsConnected] = useState(false);
   const [isHost, setIsHost] = useState(initialIsHost);
@@ -117,15 +142,28 @@ export function useWatchParty({
   const [members, setMembers] = useState<PartyMember[]>([]);
   const [messages, setMessages] = useState<PartyChatMessage[]>([]);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
+  const [timerState, setTimerState] = useState<RoomTimerState>({
+    positionSec: 0,
+    referenceTime: 0,
+    isRunning: false,
+  });
+  const [displaySeconds, setDisplaySeconds] = useState(0);
+  const [countdown, setCountdown] = useState<number | null>(null);
 
   const channelRef = useRef<RealtimeChannel | null>(null);
   const reactionTimersRef = useRef<number[]>([]);
+  const countdownTimerRef = useRef<number | null>(null);
   const lastReactionAtRef = useRef(0);
   const prevMembersRef = useRef<Map<string, PartyMember>>(new Map());
   const hasSyncedOnceRef = useRef(false);
   const joinedAtRef = useRef<number>(Date.now());
   const isHostRef = useRef(initialIsHost);
   const allowGuestControlRef = useRef(initialAllowGuestControl);
+  const timerStateRef = useRef<RoomTimerState>({
+    positionSec: 0,
+    referenceTime: 0,
+    isRunning: false,
+  });
 
   const identityRef = useRef<PartyIdentity | null>(identity);
   const movieSlugRef = useRef(currentMovieSlug);
@@ -133,6 +171,14 @@ export function useWatchParty({
   const episodeNameRef = useRef(currentEpisodeName);
   const serverIndexRef = useRef(currentServerIndex);
   const onRemoteEpisodeSyncRef = useRef(onRemoteEpisodeSync);
+  const onRemoteTimerNoticeRef = useRef(onRemoteTimerNotice);
+  const onRemotePlaybackRef = useRef(onRemotePlayback);
+  const getPlaybackStateRef = useRef(getPlaybackState);
+
+  useEffect(() => {
+    onRemotePlaybackRef.current = onRemotePlayback;
+    getPlaybackStateRef.current = getPlaybackState;
+  }, [onRemotePlayback, getPlaybackState]);
 
   useEffect(() => {
     identityRef.current = identity;
@@ -157,6 +203,57 @@ export function useWatchParty({
   useEffect(() => {
     onRemoteEpisodeSyncRef.current = onRemoteEpisodeSync;
   }, [onRemoteEpisodeSync]);
+
+  useEffect(() => {
+    onRemoteTimerNoticeRef.current = onRemoteTimerNotice;
+  }, [onRemoteTimerNotice]);
+
+  useEffect(() => {
+    timerStateRef.current = timerState;
+    setDisplaySeconds(computeElapsedSeconds(timerState));
+  }, [timerState]);
+
+  // Tick elapsed room time every second while running
+  useEffect(() => {
+    if (!timerState.isRunning) return;
+    const interval = window.setInterval(() => {
+      setDisplaySeconds(computeElapsedSeconds(timerStateRef.current));
+    }, 500);
+    return () => window.clearInterval(interval);
+  }, [timerState.isRunning]);
+
+  const clearCountdownTimer = useCallback(() => {
+    if (countdownTimerRef.current !== null) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+  }, []);
+
+  const runCountdown = useCallback(
+    (targetTimeMs: number, startAtSec: number) => {
+      clearCountdownTimer();
+      const tick = () => {
+        const remainingMs = targetTimeMs - Date.now();
+        if (remainingMs <= 0) {
+          clearCountdownTimer();
+          setCountdown(null);
+          const nextState: RoomTimerState = {
+            positionSec: startAtSec,
+            referenceTime: targetTimeMs,
+            isRunning: true,
+          };
+          timerStateRef.current = nextState;
+          setTimerState(nextState);
+          setDisplaySeconds(computeElapsedSeconds(nextState));
+          return;
+        }
+        setCountdown(Math.min(3, Math.ceil(remainingMs / 1000)));
+      };
+      tick();
+      countdownTimerRef.current = window.setInterval(tick, 100);
+    },
+    [clearCountdownTimer]
+  );
 
   useEffect(() => {
     isHostRef.current = isHost;
@@ -206,6 +303,12 @@ export function useWatchParty({
       setMembers([]);
       setMessages([]);
       setReactions([]);
+      clearCountdownTimer();
+      setCountdown(null);
+      const resetState: RoomTimerState = { positionSec: 0, referenceTime: 0, isRunning: false };
+      timerStateRef.current = resetState;
+      setTimerState(resetState);
+      setDisplaySeconds(0);
       prevMembersRef.current = new Map();
       hasSyncedOnceRef.current = false;
       return;
@@ -306,6 +409,84 @@ export function useWatchParty({
       if (!isHostRef.current) return;
       const me = identityRef.current;
       sendCurrentEpisodeSync(me?.name || 'Chủ phòng');
+      // Push current video playback state (HLS auto-sync) for late joiners
+      const playback = getPlaybackStateRef.current?.();
+      if (playback && me) {
+        const playbackPayload: PlaybackSyncPayload = {
+          action: 'heartbeat',
+          time: playback.time,
+          paused: playback.paused,
+          sentAt: Date.now(),
+          episodeSlug: episodeSlugRef.current,
+          senderId: me.id,
+          updatedBy: me.name,
+        };
+        channel.send({ type: 'broadcast', event: 'sync_playback', payload: playbackPayload });
+      }
+      // Also push current room timer so late-joining guests see the host's elapsed time
+      const curTimer = timerStateRef.current;
+      if (curTimer.isRunning || curTimer.positionSec > 0) {
+        const timerPayload: TimerSyncPayload = {
+          action: curTimer.isRunning ? 'start' : 'pause',
+          positionSec: curTimer.positionSec,
+          referenceTime: curTimer.referenceTime,
+          isRunning: curTimer.isRunning,
+          updatedBy: me?.name || 'Chủ phòng',
+        };
+        channel.send({
+          type: 'broadcast',
+          event: 'sync_timer',
+          payload: timerPayload,
+        });
+      }
+    });
+
+    channel.on('broadcast', { event: 'sync_playback' }, ({ payload }) => {
+      const data = payload as PlaybackSyncPayload | undefined;
+      if (!data || typeof data.time !== 'number' || !data.episodeSlug) return;
+      if (data.action === 'play') {
+        appendMessage(createSystemMessage(`▶️ ${data.updatedBy} đã phát · ${formatSyncTime(data.time)}`));
+      } else if (data.action === 'pause') {
+        appendMessage(createSystemMessage(`⏸️ ${data.updatedBy} tạm dừng · ${formatSyncTime(data.time)}`));
+      } else if (data.action === 'seek') {
+        appendMessage(createSystemMessage(`⏩ ${data.updatedBy} tua tới ${formatSyncTime(data.time)}`));
+      }
+      onRemotePlaybackRef.current?.(data);
+    });
+
+    channel.on('broadcast', { event: 'sync_timer' }, ({ payload }) => {
+      const data = payload as TimerSyncPayload | undefined;
+      if (!data) return;
+
+      if (data.action === 'countdown') {
+        runCountdown(data.referenceTime, data.positionSec);
+        const text = `⏱️ ${data.updatedBy} bắt đầu đếm ngược 3-2-1 để cùng bấm Play ở ${formatSyncTime(data.positionSec)}`;
+        appendMessage(createSystemMessage(text));
+        onRemoteTimerNoticeRef.current?.(text);
+        return;
+      }
+
+      clearCountdownTimer();
+      setCountdown(null);
+      const nextState: RoomTimerState = {
+        positionSec: Math.max(0, data.positionSec),
+        referenceTime: data.referenceTime,
+        isRunning: Boolean(data.isRunning),
+      };
+      timerStateRef.current = nextState;
+      setTimerState(nextState);
+      setDisplaySeconds(computeElapsedSeconds(nextState));
+
+      if (data.action === 'seek') {
+        const text = `⏩ ${data.updatedBy} đang ở mốc ${formatSyncTime(data.positionSec)} — hãy tua tới ${formatSyncTime(data.positionSec)}`;
+        appendMessage(createSystemMessage(text));
+        onRemoteTimerNoticeRef.current?.(text);
+      } else if (data.action === 'pause') {
+        const text = `⏸️ ${data.updatedBy} tạm dừng đồng hồ ở ${formatSyncTime(data.positionSec)}`;
+        appendMessage(createSystemMessage(text));
+      } else if (data.action === 'reset') {
+        appendMessage(createSystemMessage(`🔄 ${data.updatedBy} đã đặt lại đồng hồ về 00:00`));
+      }
     });
 
     channel.on('broadcast', { event: 'sync_episode' }, ({ payload }) => {
@@ -390,11 +571,12 @@ export function useWatchParty({
     return () => {
       reactionTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
       reactionTimersRef.current = [];
+      clearCountdownTimer();
       channelRef.current = null;
       setIsConnected(false);
       void client.removeChannel(channel);
     };
-  }, [roomId, identityId, appendMessage, pushReaction]);
+  }, [roomId, identityId, appendMessage, pushReaction, runCountdown, clearCountdownTimer]);
 
   const canControlEpisode = !roomId || isHost || allowGuestControl;
 
@@ -500,6 +682,168 @@ export function useWatchParty({
     );
   }, [roomId, appendMessage]);
 
+  const broadcastPlayback = useCallback(
+    (action: PlaybackAction, time: number, paused: boolean) => {
+      const me = identityRef.current;
+      if (!roomId || !me || !channelRef.current) return;
+      if (!isHostRef.current && !allowGuestControlRef.current) return;
+      const payload: PlaybackSyncPayload = {
+        action,
+        time,
+        paused,
+        sentAt: Date.now(),
+        episodeSlug: episodeSlugRef.current,
+        senderId: me.id,
+        updatedBy: me.name,
+      };
+      void channelRef.current.send({ type: 'broadcast', event: 'sync_playback', payload });
+    },
+    [roomId]
+  );
+
+  const sendTimerEvent = useCallback(
+    (payload: TimerSyncPayload) => {
+      if (!channelRef.current) return;
+      void channelRef.current.send({
+        type: 'broadcast',
+        event: 'sync_timer',
+        payload,
+      });
+    },
+    []
+  );
+
+  const startSyncCountdown = useCallback(
+    (startAtSec?: number) => {
+      const me = identityRef.current;
+      if (!roomId || !isHostRef.current || !me) return;
+      const targetSec =
+        typeof startAtSec === 'number'
+          ? Math.max(0, startAtSec)
+          : Math.floor(computeElapsedSeconds(timerStateRef.current));
+      const targetTimeMs = Date.now() + 3150;
+      runCountdown(targetTimeMs, targetSec);
+      const payload: TimerSyncPayload = {
+        action: 'countdown',
+        positionSec: targetSec,
+        referenceTime: targetTimeMs,
+        isRunning: true,
+        updatedBy: me.name,
+      };
+      sendTimerEvent(payload);
+      appendMessage(
+        createSystemMessage(
+          `⏱️ ${me.name} bắt đầu đếm ngược 3-2-1 để cùng bấm Play ở ${formatSyncTime(targetSec)}`
+        )
+      );
+    },
+    [roomId, runCountdown, sendTimerEvent, appendMessage]
+  );
+
+  const pauseRoomTimer = useCallback(() => {
+    const me = identityRef.current;
+    if (!roomId || !isHostRef.current || !me) return;
+    clearCountdownTimer();
+    setCountdown(null);
+    const frozenSec = Math.floor(computeElapsedSeconds(timerStateRef.current));
+    const nextState: RoomTimerState = {
+      positionSec: frozenSec,
+      referenceTime: Date.now(),
+      isRunning: false,
+    };
+    timerStateRef.current = nextState;
+    setTimerState(nextState);
+    setDisplaySeconds(frozenSec);
+    sendTimerEvent({
+      action: 'pause',
+      positionSec: frozenSec,
+      referenceTime: nextState.referenceTime,
+      isRunning: false,
+      updatedBy: me.name,
+    });
+    appendMessage(createSystemMessage(`⏸️ ${me.name} tạm dừng đồng hồ ở ${formatSyncTime(frozenSec)}`));
+  }, [roomId, clearCountdownTimer, sendTimerEvent, appendMessage]);
+
+  const resumeRoomTimer = useCallback(() => {
+    const me = identityRef.current;
+    if (!roomId || !isHostRef.current || !me) return;
+    clearCountdownTimer();
+    setCountdown(null);
+    const curSec = Math.floor(computeElapsedSeconds(timerStateRef.current));
+    const now = Date.now();
+    const nextState: RoomTimerState = {
+      positionSec: curSec,
+      referenceTime: now,
+      isRunning: true,
+    };
+    timerStateRef.current = nextState;
+    setTimerState(nextState);
+    setDisplaySeconds(curSec);
+    sendTimerEvent({
+      action: 'start',
+      positionSec: curSec,
+      referenceTime: now,
+      isRunning: true,
+      updatedBy: me.name,
+    });
+  }, [roomId, clearCountdownTimer, sendTimerEvent]);
+
+  const seekRoomTimer = useCallback(
+    (seconds: number) => {
+      const me = identityRef.current;
+      if (!roomId || !isHostRef.current || !me) return;
+      clearCountdownTimer();
+      setCountdown(null);
+      const safeSec = Math.max(0, Math.floor(seconds));
+      const now = Date.now();
+      const wasRunning = timerStateRef.current.isRunning;
+      const nextState: RoomTimerState = {
+        positionSec: safeSec,
+        referenceTime: now,
+        isRunning: wasRunning,
+      };
+      timerStateRef.current = nextState;
+      setTimerState(nextState);
+      setDisplaySeconds(safeSec);
+      sendTimerEvent({
+        action: 'seek',
+        positionSec: safeSec,
+        referenceTime: now,
+        isRunning: wasRunning,
+        updatedBy: me.name,
+      });
+      appendMessage(
+        createSystemMessage(
+          `⏩ ${me.name} báo mốc thời gian ${formatSyncTime(safeSec)} — hãy tua tới ${formatSyncTime(safeSec)}`
+        )
+      );
+    },
+    [roomId, clearCountdownTimer, sendTimerEvent, appendMessage]
+  );
+
+  const resetRoomTimer = useCallback(() => {
+    const me = identityRef.current;
+    if (!roomId || !isHostRef.current || !me) return;
+    clearCountdownTimer();
+    setCountdown(null);
+    const nextState: RoomTimerState = {
+      positionSec: 0,
+      referenceTime: Date.now(),
+      isRunning: false,
+    };
+    timerStateRef.current = nextState;
+    setTimerState(nextState);
+    setDisplaySeconds(0);
+    sendTimerEvent({
+      action: 'reset',
+      positionSec: 0,
+      referenceTime: nextState.referenceTime,
+      isRunning: false,
+      updatedBy: me.name,
+    });
+    appendMessage(createSystemMessage(`🔄 ${me.name} đã đặt lại đồng hồ về 00:00`));
+  }, [roomId, clearCountdownTimer, sendTimerEvent, appendMessage]);
+
   return {
     isConnected,
     isHost,
@@ -508,9 +852,18 @@ export function useWatchParty({
     members,
     messages,
     reactions,
+    isTimerRunning: timerState.isRunning,
+    elapsedSeconds: displaySeconds,
+    countdown,
     sendChatMessage,
     sendReaction,
     broadcastEpisodeChange,
+    broadcastPlayback,
     toggleAllowGuestControl,
+    startSyncCountdown,
+    pauseRoomTimer,
+    resumeRoomTimer,
+    seekRoomTimer,
+    resetRoomTimer,
   };
 }

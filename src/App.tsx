@@ -13,7 +13,9 @@ import { HistoryPage } from './pages/HistoryPage';
 import { getLatestMovies } from './api/client';
 import { AuthProvider } from './context/AuthContext';
 import { FavoritesProvider } from './context/FavoritesContext';
+import { HistoryProvider } from './context/HistoryContext';
 import { AuthModal } from './components/auth/AuthModal';
+import { HistoryConsentBanner } from './components/common/HistoryConsentBanner';
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -83,9 +85,12 @@ export default function App() {
     <BrowserRouter>
       <AuthProvider>
         <FavoritesProvider>
-          <ScrollToTop />
-          <AppLayout />
-          <AuthModal />
+          <HistoryProvider>
+            <ScrollToTop />
+            <AppLayout />
+            <AuthModal />
+            <HistoryConsentBanner />
+          </HistoryProvider>
         </FavoritesProvider>
       </AuthProvider>
     </BrowserRouter>

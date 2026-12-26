@@ -1,9 +1,12 @@
 import { Link } from 'react-router-dom';
-import { History, Trash2, Play, Film, ArrowRight, Clock } from 'lucide-react';
+import { History, Trash2, Play, Film, ArrowRight, Clock, Cookie } from 'lucide-react';
 import { useHistory } from '../hooks/useHistory';
 
 export function HistoryPage() {
-  const { history, removeFromHistory, clearHistory } = useHistory();
+  const { consent, history, grantConsent, denyConsent, removeFromHistory, clearHistory } =
+    useHistory();
+
+  const isEnabled = consent === 'granted';
 
   const formatTime = (timestamp: number) => {
     try {
@@ -33,24 +36,64 @@ export function HistoryPage() {
               Lịch Sử Xem Phim
             </h1>
             <p className="text-xs sm:text-sm text-zinc-400 mt-1">
-              Các tập phim bạn đã xem gần đây
+              {isEnabled
+                ? 'Đang lưu tối đa 12 phim gần nhất bằng cookie trên trình duyệt'
+                : 'Tính năng lưu lịch sử bằng cookie hiện đang tắt'}
             </p>
           </div>
         </div>
 
-        {history.length > 0 && (
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {/* Cookie toggle button */}
           <button
-            onClick={clearHistory}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-zinc-900 hover:bg-rose-600/20 text-zinc-400 hover:text-rose-400 border border-zinc-800 transition-colors"
+            type="button"
+            onClick={isEnabled ? denyConsent : grantConsent}
+            className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
+              isEnabled
+                ? 'bg-emerald-500/10 hover:bg-zinc-900 text-emerald-400 hover:text-zinc-300 border-emerald-500/30 hover:border-zinc-700'
+                : 'bg-[#e50914] hover:bg-red-700 text-white border-transparent'
+            }`}
           >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Xóa toàn bộ lịch sử</span>
+            <Cookie className="w-3.5 h-3.5" />
+            <span>{isEnabled ? 'Cookie: Đang bật (Tắt)' : 'Bật lưu bằng Cookie'}</span>
           </button>
-        )}
+
+          {isEnabled && history.length > 0 && (
+            <button
+              type="button"
+              onClick={clearHistory}
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-zinc-900 hover:bg-rose-600/20 text-zinc-400 hover:text-rose-400 border border-zinc-800 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Xóa toàn bộ</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* List */}
-      {history.length === 0 ? (
+      {/* Disabled state */}
+      {!isEnabled ? (
+        <div className="flex flex-col items-center justify-center py-20 text-center space-y-4">
+          <div className="p-5 rounded-full bg-zinc-900 border border-zinc-800 text-[#e50914]">
+            <Cookie className="w-10 h-10" />
+          </div>
+          <div className="space-y-1.5 max-w-md">
+            <h3 className="text-lg font-bold text-white">Chưa bật lưu lịch sử xem phim</h3>
+            <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
+              Để bảo vệ quyền riêng tư, trình duyệt chỉ lưu lịch sử xem phim bằng cookie khi bạn đồng ý.
+              Dữ liệu chỉ nằm trên thiết bị của bạn và bạn có thể tắt hoặc xóa bất kỳ lúc nào.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={grantConsent}
+            className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-[#e50914] hover:bg-red-700 text-white font-semibold text-xs sm:text-sm transition-colors cursor-pointer"
+          >
+            <Cookie className="w-4 h-4" />
+            <span>Bật lưu lịch sử bằng Cookie</span>
+          </button>
+        </div>
+      ) : history.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 text-center space-y-4">
           <div className="p-5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-600">
             <Film className="w-12 h-12" />
@@ -58,7 +101,7 @@ export function HistoryPage() {
           <div className="space-y-1">
             <h3 className="text-lg font-bold text-white">Chưa có lịch sử xem</h3>
             <p className="text-xs sm:text-sm text-zinc-500 max-w-sm">
-              Khi bạn bắt đầu xem bất kỳ tập phim nào, tiến trình xem sẽ tự động lưu lại ở đây để bạn xem tiếp bất cứ lúc nào.
+              Khi bạn bắt đầu xem bất kỳ tập phim nào, tiến trình xem sẽ tự động lưu vào cookie trên trình duyệt để bạn xem tiếp bất cứ lúc nào.
             </p>
           </div>
           <Link
@@ -119,8 +162,9 @@ export function HistoryPage() {
                     {formatTime(item.watchedAt)}
                   </span>
                   <button
+                    type="button"
                     onClick={() => removeFromHistory(item.slug)}
-                    className="p-1 rounded text-zinc-500 hover:text-rose-400 transition-colors"
+                    className="p-1 rounded text-zinc-500 hover:text-rose-400 transition-colors cursor-pointer"
                     title="Xóa khỏi lịch sử"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
