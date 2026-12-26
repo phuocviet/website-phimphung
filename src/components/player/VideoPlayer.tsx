@@ -1,4 +1,6 @@
 import { useState, useEffect } from 'react';
+import type { RefObject } from 'react';
+import { HlsPlayer } from './HlsPlayer';
 import {
   RotateCcw,
   Tv,
@@ -10,6 +12,10 @@ import {
   Server,
   Users,
   Loader2,
+  Maximize2,
+  Minimize2,
+  Zap,
+  Play as PlayIcon,
 } from 'lucide-react';
 import type { EpisodeServer } from '../../types/movie';
 import type { FloatingReaction } from '../../types/watchParty';
@@ -34,6 +40,23 @@ interface VideoPlayerProps {
   watchPartyCount?: number;
   onOpenWatchParty?: () => void;
   reactions?: FloatingReaction[];
+  isPartyFullscreen?: boolean;
+  onTogglePartyFullscreen?: () => void;
+  fillHeight?: boolean;
+  countdown?: number | null;
+  // Direct HLS playback (enables auto-sync in Watch Party)
+  hlsUrl?: string | null;
+  hlsAvailable?: boolean;
+  onToggleSource?: () => void;
+  videoRef?: RefObject<HTMLVideoElement | null>;
+  onVideoPlay?: () => void;
+  onVideoPause?: () => void;
+  onVideoSeeked?: () => void;
+  onVideoLoadedMetadata?: () => void;
+  onHlsFatalError?: () => void;
+  isAutoSyncActive?: boolean;
+  needsUserGesture?: boolean;
+  onResolveUserGesture?: () => void;
 }
 
 export function VideoPlayer({
@@ -53,7 +76,24 @@ export function VideoPlayer({
   watchPartyCount = 0,
   onOpenWatchParty,
   reactions = [],
+  isPartyFullscreen = false,
+  onTogglePartyFullscreen,
+  fillHeight = false,
+  countdown = null,
+  hlsUrl = null,
+  hlsAvailable = false,
+  onToggleSource,
+  videoRef,
+  onVideoPlay,
+  onVideoPause,
+  onVideoSeeked,
+  onVideoLoadedMetadata,
+  onHlsFatalError,
+  isAutoSyncActive = false,
+  needsUserGesture = false,
+  onResolveUserGesture,
 }: VideoPlayerProps) {
+  const useHls = Boolean(hlsUrl && videoRef);
   const [reloadKey, setReloadKey] = useState(0);
   const [isIframeLoading, setIsIframeLoading] = useState(Boolean(embedUrl));
   const [blockPopups, setBlockPopups] = useState<boolean>(() => {
@@ -66,7 +106,7 @@ export function VideoPlayer({
 
   // Show loading skeleton whenever stream URL, reload key, or sandbox mode changes
   useEffect(() => {
-    if (!embedUrl) {
+    if (!embedUrl || useHls) {
       setIsIframeLoading(false);
       return;
     }
@@ -75,7 +115,7 @@ export function VideoPlayer({
       setIsIframeLoading(false);
     }, 4500);
     return () => window.clearTimeout(safetyTimer);
-  }, [embedUrl, reloadKey, blockPopups]);
+  }, [embedUrl, reloadKey, blockPopups, useHls]);
 
   const reloadPlayer = () => {
     setReloadKey((prev) => prev + 1);
@@ -109,20 +149,54 @@ export function VideoPlayer({
   const lockedTitle = 'Chỉ chủ phòng Cùng xem mới được đổi tập hoặc server';
 
   return (
-    <div className="flex flex-col space-y-3">
+    <div className={`flex flex-col ${fillHeight ? 'h-full space-y-2 p-2' : 'space-y-3'}`}>
       {/* Player Frame Container */}
-      <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-zinc-800 shadow-2xl shadow-black/80">
-        <iframe
-          key={iframeKey}
-          src={embedUrl}
-          title={title}
-          allowFullScreen
-          referrerPolicy="origin"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-          sandbox={blockPopups ? SANDBOX_FLAGS : undefined}
-          onLoad={() => setIsIframeLoading(false)}
-          className="w-full h-full border-0 absolute inset-0"
-        />
+      <div
+        className={`relative w-full bg-black overflow-hidden ${
+          fillHeight
+            ? 'flex-1 min-h-0 rounded-xl border border-zinc-800/80'
+            : 'aspect-video rounded-2xl border border-zinc-800 shadow-2xl shadow-black/80'
+        }`}
+      >
+        {useHls && videoRef ? (
+          <HlsPlayer
+            key={`${hlsUrl}-${reloadKey}`}
+            src={hlsUrl as string}
+            title={title}
+            videoRef={videoRef}
+            onPlay={onVideoPlay}
+            onPause={onVideoPause}
+            onSeeked={onVideoSeeked}
+            onLoadedMetadata={onVideoLoadedMetadata}
+            onFatalError={onHlsFatalError}
+          />
+        ) : (
+          <iframe
+            key={iframeKey}
+            src={embedUrl}
+            title={title}
+            allowFullScreen
+            referrerPolicy="origin"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            sandbox={blockPopups ? SANDBOX_FLAGS : undefined}
+            onLoad={() => setIsIframeLoading(false)}
+            className="w-full h-full border-0 absolute inset-0"
+          />
+        )}
+
+        {/* Autoplay blocked by browser -> one click to join host playback */}
+        {useHls && needsUserGesture && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/55 backdrop-blur-[2px]">
+            <button
+              type="button"
+              onClick={onResolveUserGesture}
+              className="flex items-center gap-2 px-5 py-3 rounded-full bg-[#e50914] hover:bg-red-700 text-sm font-bold text-white shadow-lg shadow-red-900/50 transition-colors cursor-pointer"
+            >
+              <PlayIcon className="w-4 h-4 fill-white" />
+              Bấm để xem cùng Host
+            </button>
+          </div>
+        )}
 
         {/* Smooth Loading Skeleton Overlay */}
         {isIframeLoading && (
@@ -137,6 +211,18 @@ export function VideoPlayer({
                 <p className="text-xs text-zinc-500 max-w-sm truncate">{title}</p>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Watch Party Synced 3-2-1 Countdown Overlay */}
+        {countdown !== null && (
+          <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/45 backdrop-blur-[2px]">
+            <span className="text-7xl sm:text-8xl font-black text-white drop-shadow-[0_6px_28px_rgba(229,9,20,0.85)] tabular-nums">
+              {countdown}
+            </span>
+            <span className="mt-2 px-3 py-1 rounded-full bg-black/75 border border-white/15 text-xs font-semibold text-zinc-100">
+              Chuẩn bị bấm Play cùng lúc!
+            </span>
           </div>
         )}
 
@@ -233,7 +319,29 @@ export function VideoPlayer({
               </div>
             )}
 
-            {/* Sandbox Pop-up Blocker Toggle */}
+            {/* Source switch: HLS (auto-sync) <-> Embed */}
+            {hlsAvailable && onToggleSource && (
+              <button
+                type="button"
+                onClick={onToggleSource}
+                title={
+                  useHls
+                    ? 'Đang dùng nguồn HLS (tự động đồng bộ Play/Pause/Tua). Bấm để chuyển sang nguồn Embed.'
+                    : 'Chuyển sang nguồn HLS để tự động đồng bộ khi xem chung'
+                }
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors border cursor-pointer ${
+                  useHls
+                    ? 'bg-sky-500/15 border-sky-500/40 text-sky-300 hover:bg-sky-500/25'
+                    : 'bg-zinc-800/90 hover:bg-zinc-700 border-zinc-700/60 text-zinc-300'
+                }`}
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>{useHls ? 'Nguồn HLS' : 'Nguồn Embed'}</span>
+              </button>
+            )}
+
+            {/* Sandbox Pop-up Blocker Toggle (only relevant for iframe embeds) */}
+            {!useHls && (
             <button
               type="button"
               onClick={toggleBlockPopups}
@@ -255,6 +363,7 @@ export function VideoPlayer({
               )}
               <span>Chặn Pop-up</span>
             </button>
+            )}
 
             {/* Reload Stream Button */}
             <button
@@ -289,25 +398,62 @@ export function VideoPlayer({
               </button>
             )}
 
-            {/* Cinema Mode Toggle */}
-            <button
-              type="button"
-              onClick={onToggleCinemaMode}
-              title="Bật/Tắt chế độ rạp chiếu"
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors border cursor-pointer ${
-                isCinemaMode
-                  ? 'bg-rose-600 border-rose-500 text-white'
-                  : 'bg-zinc-800/90 hover:bg-zinc-700 border-zinc-700/60 text-zinc-200'
-              }`}
-            >
-              <Tv className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{isCinemaMode ? 'Thu nhỏ' : 'Rạp chiếu'}</span>
-            </button>
+            {/* Cinema Mode Toggle (hidden during Watch Party fullscreen) */}
+            {!isPartyFullscreen && (
+              <button
+                type="button"
+                onClick={onToggleCinemaMode}
+                title="Bật/Tắt chế độ rạp chiếu"
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors border cursor-pointer ${
+                  isCinemaMode
+                    ? 'bg-rose-600 border-rose-500 text-white'
+                    : 'bg-zinc-800/90 hover:bg-zinc-700 border-zinc-700/60 text-zinc-200'
+                }`}
+              >
+                <Tv className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{isCinemaMode ? 'Thu nhỏ' : 'Rạp chiếu'}</span>
+              </button>
+            )}
+
+            {/* Watch Party Fullscreen + Chat Toggle */}
+            {onTogglePartyFullscreen && (
+              <button
+                type="button"
+                onClick={onTogglePartyFullscreen}
+                title={
+                  isPartyFullscreen
+                    ? 'Thoát toàn màn hình (Esc)'
+                    : 'Toàn màn hình kèm box chat phòng Cùng xem'
+                }
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors border cursor-pointer ${
+                  isPartyFullscreen
+                    ? 'bg-[#e50914] border-rose-500 text-white hover:bg-red-700'
+                    : 'bg-zinc-800/90 hover:bg-zinc-700 border-zinc-700/60 text-zinc-200'
+                }`}
+              >
+                {isPartyFullscreen ? (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {isPartyFullscreen ? 'Thoát' : 'Full + Chat'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
+        {/* Auto-sync status note */}
+        {isAutoSyncActive && (
+          <p className="text-[11px] text-sky-300/90 px-1 flex items-center gap-1">
+            <Zap className="w-3 h-3" />
+            Đang <strong>tự động đồng bộ</strong> Play / Pause / Tua với cả phòng.
+          </p>
+        )}
+
         {/* Sandbox helper note when active */}
-        {blockPopups && (
+        {blockPopups && !useHls && (
           <p className="text-[11px] text-emerald-400/90 px-1">
             Đang bật <strong>Chặn Pop-up (Sandbox)</strong>. Nếu nguồn phát báo lỗi sandbox hoặc không chạy, hãy bấm tắt nút <strong>Chặn Pop-up</strong>.
           </p>

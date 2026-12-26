@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { MovieItem } from '../../types/movie';
 import { useAuth } from '../../context/AuthContext';
 
@@ -34,25 +35,33 @@ export function HeroBanner({ movies }: HeroBannerProps) {
   // Derive an IMDb score or display 8.8/10 as in the design mockup
   const imdbScore = current.year === 2026 ? '8.8' : '8.5';
 
+  const goPrev = () => {
+    setCurrentIndex((prev) => (prev - 1 + featured.length) % featured.length);
+  };
+
+  const goNext = () => {
+    setCurrentIndex((prev) => (prev + 1) % featured.length);
+  };
+
   return (
     <div
-      className="relative w-full h-[520px] sm:h-[600px] md:h-[660px] lg:h-[700px] overflow-hidden select-none bg-black"
+      className="group/hero relative w-full h-[500px] sm:h-[560px] md:h-[620px] lg:h-[660px] overflow-hidden select-none bg-black"
       onMouseEnter={() => setIsPaused(true)}
       onMouseLeave={() => setIsPaused(false)}
     >
-      {/* Background Backdrop Images with smooth GPU Crossfade */}
+      {/* Background Backdrop Images (16:9 HD poster_url_webp preferred) with smooth GPU Crossfade */}
       <div className="absolute inset-0">
         {featured.map((movie, idx) => {
           const img =
-            movie.thumb_url || movie.poster_url || movie.thumb_url_webp || movie.poster_url_webp;
+            movie.poster_url_webp || movie.poster_url || movie.thumb_url_webp || movie.thumb_url;
           const isActive = idx === currentIndex;
           return (
             <img
               key={movie.slug}
               src={img}
               alt={movie.name}
-              style={{ objectPosition: 'right top' }}
-              className={`absolute inset-0 w-full h-full object-cover brightness-[0.85] contrast-[1.05] transition-opacity duration-700 ease-out ${
+              style={{ objectPosition: 'center 22%' }}
+              className={`absolute inset-0 w-full h-full object-cover brightness-[0.82] contrast-[1.04] transition-opacity duration-700 ease-out ${
                 isActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
               }`}
               loading={idx === 0 ? 'eager' : 'lazy'}
@@ -62,8 +71,8 @@ export function HeroBanner({ movies }: HeroBannerProps) {
         })}
 
         {/* Cinematic gradient overlays to blend into pure black */}
-        <div className="absolute inset-0 bg-gradient-to-t from-black via-black/80 via-35% to-transparent" />
-        <div className="absolute inset-0 bg-gradient-to-r from-black via-black/85 via-50% to-transparent w-full md:w-3/4" />
+        <div className="absolute inset-0 bg-gradient-to-t from-black via-black/75 via-30% to-transparent" />
+        <div className="absolute inset-0 bg-gradient-to-r from-black via-black/80 via-45% to-transparent w-full md:w-3/4" />
         <div className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/70 to-transparent" />
       </div>
 
@@ -144,12 +153,35 @@ export function HeroBanner({ movies }: HeroBannerProps) {
         </div>
       </div>
 
+      {/* Subtle Left / Right Navigation Arrows */}
+      {featured.length > 1 && (
+        <>
+          <button
+            type="button"
+            onClick={goPrev}
+            aria-label="Phim trước"
+            className="absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/40 hover:bg-black/75 border border-white/10 hover:border-white/25 text-white/70 hover:text-white flex items-center justify-center backdrop-blur-sm opacity-60 sm:opacity-0 sm:group-hover/hero:opacity-100 transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4 stroke-[2.25]" />
+          </button>
+          <button
+            type="button"
+            onClick={goNext}
+            aria-label="Phim tiếp theo"
+            className="absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/40 hover:bg-black/75 border border-white/10 hover:border-white/25 text-white/70 hover:text-white flex items-center justify-center backdrop-blur-sm opacity-60 sm:opacity-0 sm:group-hover/hero:opacity-100 transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer"
+          >
+            <ChevronRight className="w-4 h-4 stroke-[2.25]" />
+          </button>
+        </>
+      )}
+
       {/* Featured Slide Indicator Dots */}
       {featured.length > 1 && (
-        <div className="absolute bottom-6 right-8 sm:right-16 flex items-center gap-2 z-20">
+        <div className="absolute bottom-6 sm:bottom-8 right-6 sm:right-10 lg:right-16 flex items-center gap-2 z-20">
           {featured.map((_, idx) => (
             <button
               key={idx}
+              type="button"
               onClick={() => setCurrentIndex(idx)}
               aria-label={`Chuyển đến phim ${idx + 1}`}
               className={`transition-all duration-300 rounded-full cursor-pointer ${

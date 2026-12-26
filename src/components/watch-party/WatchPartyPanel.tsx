@@ -10,6 +10,10 @@ import {
   Lock,
   Unlock,
   Smile,
+  Timer,
+  Play,
+  Pause,
+  RotateCcw,
 } from 'lucide-react';
 import { getAvatarUrl } from '../../constants/avatars';
 import type { PartyChatMessage, PartyMember } from '../../types/watchParty';
@@ -29,11 +33,39 @@ interface WatchPartyPanelProps {
   onSendReaction: (emoji: string) => void;
   onToggleAllowGuestControl: () => void;
   onLeaveRoom: () => void;
+  isTimerRunning?: boolean;
+  elapsedSeconds?: number;
+  onStartCountdown?: (startAtSec?: number) => void;
+  onPauseTimer?: () => void;
+  onResumeTimer?: () => void;
+  onSeekTimer?: (seconds: number) => void;
+  onResetTimer?: () => void;
+  autoSyncActive?: boolean;
 }
 
 function formatMessageTime(timestamp: number): string {
   const date = new Date(timestamp);
   return date.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatTimerClock(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return hours > 0 ? `${hours}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+function parseTimeInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split(':').map((p) => Number(p));
+  if (parts.some((n) => Number.isNaN(n) || n < 0)) return null;
+  if (parts.length === 1) return Math.floor(parts[0] * 60);
+  if (parts.length === 2) return Math.floor(parts[0] * 60 + parts[1]);
+  if (parts.length === 3) return Math.floor(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+  return null;
 }
 
 export function WatchPartyPanel({
@@ -49,10 +81,29 @@ export function WatchPartyPanel({
   onSendReaction,
   onToggleAllowGuestControl,
   onLeaveRoom,
+  isTimerRunning = false,
+  elapsedSeconds = 0,
+  onStartCountdown,
+  onPauseTimer,
+  onResumeTimer,
+  onSeekTimer,
+  onResetTimer,
+  autoSyncActive = false,
 }: WatchPartyPanelProps) {
   const [inputText, setInputText] = useState('');
   const [copied, setCopied] = useState(false);
+  const [showSeekInput, setShowSeekInput] = useState(false);
+  const [seekText, setSeekText] = useState('');
   const chatContainerRef = useRef<HTMLDivElement>(null);
+
+  const handleSeekSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const parsed = parseTimeInput(seekText);
+    if (parsed === null || !onSeekTimer) return;
+    onSeekTimer(parsed);
+    setSeekText('');
+    setShowSeekInput(false);
+  };
 
   useEffect(() => {
     const container = chatContainerRef.current;
@@ -200,6 +251,100 @@ export function WatchPartyPanel({
           })
         )}
       </div>
+
+      {/* Room Sync Timer Bar (3-2-1 Countdown + Host Timestamp Sync) */}
+      {autoSyncActive ? (
+        <div className="px-3 py-2 border-b border-zinc-800/70 bg-sky-500/5 text-[11px] text-sky-300 flex items-center gap-1.5">
+          <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse flex-shrink-0" />
+          <span>Đang tự động đồng bộ Play / Pause / Tua với {isHost ? 'cả phòng' : 'Host'}</span>
+        </div>
+      ) : (
+      <div className="px-3 py-2 border-b border-zinc-800/70 bg-zinc-950/65 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Timer
+              className={`w-3.5 h-3.5 flex-shrink-0 ${
+                isTimerRunning ? 'text-[#e50914]' : 'text-zinc-500'
+              }`}
+            />
+            <span className="text-[11px] text-zinc-400 flex-shrink-0">
+              {isHost ? 'Mốc phòng:' : 'Host đang ở:'}
+            </span>
+            <span className="font-mono text-xs font-bold text-white tabular-nums">
+              {formatTimerClock(elapsedSeconds)}
+            </span>
+            {isTimerRunning && (
+              <span className="w-1.5 h-1.5 rounded-full bg-[#e50914] animate-pulse flex-shrink-0" />
+            )}
+          </div>
+
+          {isHost && onStartCountdown && (
+            <div className="flex items-center gap-1 flex-shrink-0">
+              <button
+                type="button"
+                onClick={() => onStartCountdown()}
+                title="Đếm ngược 3-2-1 để cả phòng cùng bấm Play"
+                className="px-2 py-1 rounded-lg bg-[#e50914]/20 hover:bg-[#e50914] border border-[#e50914]/40 text-[10px] font-bold text-rose-200 hover:text-white transition-colors cursor-pointer"
+              >
+                3-2-1
+              </button>
+              <button
+                type="button"
+                onClick={isTimerRunning ? onPauseTimer : onResumeTimer}
+                title={isTimerRunning ? 'Tạm dừng đồng hồ phòng' : 'Tiếp tục đồng hồ phòng'}
+                className="p-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/70 text-zinc-300 hover:text-white transition-colors cursor-pointer"
+              >
+                {isTimerRunning ? (
+                  <Pause className="w-3 h-3" />
+                ) : (
+                  <Play className="w-3 h-3 fill-current" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSeekInput((prev) => !prev)}
+                title="Nhập mốc thời gian (ví dụ 12:30) để báo cả phòng tua theo"
+                className={`px-1.5 py-1 rounded-lg border text-[10px] font-semibold transition-colors cursor-pointer ${
+                  showSeekInput
+                    ? 'bg-zinc-800 border-rose-500/50 text-white'
+                    : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700/70 text-zinc-300 hover:text-white'
+                }`}
+              >
+                Mốc
+              </button>
+              {onResetTimer && elapsedSeconds > 0 && (
+                <button
+                  type="button"
+                  onClick={onResetTimer}
+                  title="Đặt lại đồng hồ về 00:00"
+                  className="p-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/70 text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {isHost && showSeekInput && (
+          <form onSubmit={handleSeekSubmit} className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={seekText}
+              onChange={(e) => setSeekText(e.target.value)}
+              placeholder="Ví dụ: 12:30 hoặc 1:05:20"
+              className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-700/80 text-[11px] text-white placeholder-zinc-500 focus:outline-none focus:border-[#e50914]"
+            />
+            <button
+              type="submit"
+              className="px-2.5 py-1 rounded-lg bg-[#e50914] hover:bg-red-700 text-[10px] font-bold text-white transition-colors cursor-pointer"
+            >
+              Gửi
+            </button>
+          </form>
+        )}
+      </div>
+      )}
 
       {/* Live Chat Feed */}
       <div

@@ -45,3 +45,36 @@ export interface RoomSettingsPayload {
   allowGuestControl: boolean;
   updatedBy: string;
 }
+
+export type TimerSyncAction = 'countdown' | 'start' | 'pause' | 'seek' | 'reset';
+
+export interface TimerSyncPayload {
+  action: TimerSyncAction;
+  /** Elapsed playback seconds at referenceTime */
+  positionSec: number;
+  /** Unix timestamp (ms) when positionSec was recorded (or when countdown ends) */
+  referenceTime: number;
+  /** Whether the room timer is currently ticking */
+  isRunning: boolean;
+  updatedBy: string;
+}
+
+export type PlaybackAction = 'play' | 'pause' | 'seek' | 'heartbeat';
+
+export interface PlaybackSyncPayload {
+  action: PlaybackAction;
+  /** Video currentTime (seconds) at sentAt */
+  time: number;
+  paused: boolean;
+  /** Unix timestamp (ms) when the event was sent */
+  sentAt: number;
+  episodeSlug: string;
+  senderId: string;
+  updatedBy: string;
+}
+
+export interface RoomTimerState {
+  positionSec: number;
+  referenceTime: number;
+  isRunning: boolean;
+}
