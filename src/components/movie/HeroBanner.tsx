@@ -11,7 +11,6 @@ export function HeroBanner({ movies }: HeroBannerProps) {
   const { user } = useAuth();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
-  const [isDissolving, setIsDissolving] = useState(false);
 
   const featured = movies.slice(0, 6);
 
@@ -28,19 +27,12 @@ export function HeroBanner({ movies }: HeroBannerProps) {
     return () => clearInterval(timer);
   }, [featured.length, isPaused]);
 
-  useEffect(() => {
-    setIsDissolving(true);
-    const timeout = setTimeout(() => setIsDissolving(false), 850);
-    return () => clearTimeout(timeout);
-  }, [currentIndex]);
-
   if (!featured.length) return null;
 
   const current = featured[currentIndex];
 
   // Derive an IMDb score or display 8.8/10 as in the design mockup
   const imdbScore = current.year === 2026 ? '8.8' : '8.5';
-  const displayImage = current.thumb_url || current.poster_url || current.thumb_url_webp || current.poster_url_webp;
 
   return (
     <div
@@ -48,14 +40,26 @@ export function HeroBanner({ movies }: HeroBannerProps) {
       onMouseEnter={() => setIsPaused(true)}
       onMouseLeave={() => setIsPaused(false)}
     >
-      {/* Background Backdrop Image with 3D Cube Enter Animation */}
-      <div key={`bg-${current.slug}`} className="absolute inset-0 cube-scene-enter">
-        <img
-          src={displayImage}
-          alt={current.name}
-          style={{ objectPosition: 'right top' }}
-          className="w-full h-full object-cover filter brightness-[0.85] contrast-[1.05]"
-        />
+      {/* Background Backdrop Images with smooth GPU Crossfade */}
+      <div className="absolute inset-0">
+        {featured.map((movie, idx) => {
+          const img =
+            movie.thumb_url || movie.poster_url || movie.thumb_url_webp || movie.poster_url_webp;
+          const isActive = idx === currentIndex;
+          return (
+            <img
+              key={movie.slug}
+              src={img}
+              alt={movie.name}
+              style={{ objectPosition: 'right top' }}
+              className={`absolute inset-0 w-full h-full object-cover brightness-[0.85] contrast-[1.05] transition-opacity duration-700 ease-out ${
+                isActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`}
+              loading={idx === 0 ? 'eager' : 'lazy'}
+              decoding="async"
+            />
+          );
+        })}
 
         {/* Cinematic gradient overlays to blend into pure black */}
         <div className="absolute inset-0 bg-gradient-to-t from-black via-black/80 via-35% to-transparent" />
@@ -63,30 +67,10 @@ export function HeroBanner({ movies }: HeroBannerProps) {
         <div className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/70 to-transparent" />
       </div>
 
-      {/* Futuristic Cube Dissolve Matrix Overlay */}
-      {isDissolving && (
-        <div className="absolute inset-0 pointer-events-none z-30 grid grid-cols-6 sm:grid-cols-8 grid-rows-4 sm:grid-rows-5 gap-2.5 sm:gap-3 p-3 sm:p-4 overflow-hidden">
-          {Array.from({ length: 40 }).map((_, i) => {
-            const col = i % 8;
-            const row = Math.floor(i / 8);
-            const delay = (col * 0.045 + row * 0.05).toFixed(2);
-            return (
-              <div
-                key={i}
-                className="cube-voxel rounded-xl border border-[#e50914]/50 bg-gradient-to-br from-red-600/30 via-zinc-950/40 to-cyan-500/20 backdrop-blur-[2px]"
-                style={{ animationDelay: `${delay}s` }}
-              />
-            );
-          })}
-          {/* Futuristic laser scanbeam */}
-          <div className="absolute inset-x-0 h-24 bg-gradient-to-b from-transparent via-[#e50914]/30 to-transparent cyber-scan-line pointer-events-none" />
-        </div>
-      )}
-
       {/* Content Container (Money Heist style layout) */}
       <div
         key={`content-${current.slug}`}
-        className="relative max-w-7xl mx-auto h-full px-6 sm:px-10 lg:px-16 flex flex-col justify-center pt-8 pb-12 z-10 cube-scene-enter"
+        className="relative max-w-7xl mx-auto h-full px-6 sm:px-10 lg:px-16 flex flex-col justify-center pt-8 pb-12 z-10 hero-text-enter"
       >
         <div className="max-w-2xl space-y-3.5">
           {/* User Initial Badge (e.g. "P FILM" or "P SERIES", replaces "N FILM" / "N SERIES") */}
