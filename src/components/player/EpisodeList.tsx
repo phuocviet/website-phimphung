@@ -1,12 +1,13 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import type { EpisodeItem, EpisodeServer } from '../../types/movie';
-import { Play, Server, ListVideo, SkipBack, SkipForward } from 'lucide-react';
+import { Play, Server, ListVideo, SkipBack, SkipForward, Lock } from 'lucide-react';
 
 interface EpisodeListProps {
   servers: EpisodeServer[];
   currentServerIndex: number;
   currentEpisode: EpisodeItem | null;
   onSelectEpisode: (serverIndex: number, episode: EpisodeItem) => void;
+  canChangeEpisode?: boolean;
 }
 
 export function EpisodeList({
@@ -14,8 +15,26 @@ export function EpisodeList({
   currentServerIndex,
   currentEpisode,
   onSelectEpisode,
+  canChangeEpisode = true,
 }: EpisodeListProps) {
   const [selectedBatch, setSelectedBatch] = useState(0);
+
+  const activeServer = servers?.[currentServerIndex] || servers?.[0];
+  const episodes = activeServer?.items || [];
+
+  // Group episodes into batches of 40
+  const BATCH_SIZE = 40;
+  const batchesCount = Math.ceil(episodes.length / BATCH_SIZE);
+
+  // Find index of current episode
+  const currentEpIndex = episodes.findIndex((ep) => ep.slug === currentEpisode?.slug);
+
+  // Automatically jump to the batch containing the active episode (useful when Watch Party syncs episodes)
+  useEffect(() => {
+    if (currentEpIndex >= 0) {
+      setSelectedBatch(Math.floor(currentEpIndex / BATCH_SIZE));
+    }
+  }, [currentEpIndex]);
 
   if (!servers || servers.length === 0) {
     return (
@@ -25,27 +44,17 @@ export function EpisodeList({
     );
   }
 
-  const activeServer = servers[currentServerIndex] || servers[0];
-  const episodes = activeServer?.items || [];
-
-  // Group episodes into batches of 40
-  const BATCH_SIZE = 40;
-  const batchesCount = Math.ceil(episodes.length / BATCH_SIZE);
-
   const currentBatchEpisodes = episodes.slice(
     selectedBatch * BATCH_SIZE,
     (selectedBatch + 1) * BATCH_SIZE
   );
 
-  // Find index of current episode
-  const currentEpIndex = episodes.findIndex((ep) => ep.slug === currentEpisode?.slug);
   const hasPrev = currentEpIndex > 0;
   const hasNext = currentEpIndex >= 0 && currentEpIndex < episodes.length - 1;
 
   const handlePrevEp = () => {
-    if (hasPrev) {
+    if (hasPrev && canChangeEpisode) {
       const prevEp = episodes[currentEpIndex - 1];
-      // Auto adjust batch if needed
       const prevBatch = Math.floor((currentEpIndex - 1) / BATCH_SIZE);
       setSelectedBatch(prevBatch);
       onSelectEpisode(currentServerIndex, prevEp);
@@ -53,7 +62,7 @@ export function EpisodeList({
   };
 
   const handleNextEp = () => {
-    if (hasNext) {
+    if (hasNext && canChangeEpisode) {
       const nextEp = episodes[currentEpIndex + 1];
       const nextBatch = Math.floor((currentEpIndex + 1) / BATCH_SIZE);
       setSelectedBatch(nextBatch);
@@ -65,27 +74,33 @@ export function EpisodeList({
     <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800/80 p-4 sm:p-5 space-y-4">
       {/* Header & Quick Navigation */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-zinc-800">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <ListVideo className="w-5 h-5 text-rose-500" />
           <h3 className="font-bold text-base sm:text-lg text-white">
             Danh Sách Tập Phim ({episodes.length} tập)
           </h3>
+          {!canChangeEpisode && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-[11px] font-medium text-amber-300">
+              <Lock className="w-3 h-3" />
+              Chủ phòng đang điều khiển chuyển tập
+            </span>
+          )}
         </div>
 
         {/* Prev / Next Ep Buttons */}
         <div className="flex items-center gap-2">
           <button
             onClick={handlePrevEp}
-            disabled={!hasPrev}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 disabled:pointer-events-none text-zinc-300 transition-colors border border-zinc-700/50"
+            disabled={!hasPrev || !canChangeEpisode}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 disabled:pointer-events-none text-zinc-300 transition-colors border border-zinc-700/50 cursor-pointer"
           >
             <SkipBack className="w-3.5 h-3.5" />
             <span>Tập trước</span>
           </button>
           <button
             onClick={handleNextEp}
-            disabled={!hasNext}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 disabled:pointer-events-none text-zinc-300 transition-colors border border-zinc-700/50"
+            disabled={!hasNext || !canChangeEpisode}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 disabled:pointer-events-none text-zinc-300 transition-colors border border-zinc-700/50 cursor-pointer"
           >
             <span>Tập sau</span>
             <SkipForward className="w-3.5 h-3.5" />
@@ -103,12 +118,13 @@ export function EpisodeList({
           {servers.map((server, idx) => (
             <button
               key={idx}
+              disabled={!canChangeEpisode}
               onClick={() => {
                 // Keep same episode if exists in new server, else pick first
                 const sameEp = server.items.find((item) => item.slug === currentEpisode?.slug);
                 onSelectEpisode(idx, sameEp || server.items[0]);
               }}
-              className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all border ${
+              className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all border disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
                 currentServerIndex === idx
                   ? 'bg-rose-600/20 text-rose-400 border-rose-500/50'
                   : 'bg-zinc-800/60 text-zinc-400 border-zinc-700/40 hover:bg-zinc-800 hover:text-white'
@@ -132,7 +148,7 @@ export function EpisodeList({
               <button
                 key={batchIdx}
                 onClick={() => setSelectedBatch(batchIdx)}
-                className={`flex-shrink-0 px-3 py-1 text-xs font-medium rounded-lg transition-colors border ${
+                className={`flex-shrink-0 px-3 py-1 text-xs font-medium rounded-lg transition-colors border cursor-pointer ${
                   isBatchActive
                     ? 'bg-zinc-700 text-white border-zinc-500 font-bold'
                     : 'bg-zinc-800/50 text-zinc-400 border-zinc-700/50 hover:bg-zinc-800 hover:text-zinc-200'
@@ -152,13 +168,18 @@ export function EpisodeList({
           return (
             <button
               key={ep.slug}
+              disabled={!canChangeEpisode}
               onClick={() => onSelectEpisode(currentServerIndex, ep)}
-              className={`py-2 px-1 text-center rounded-lg text-xs font-semibold transition-all border flex items-center justify-center gap-1 ${
+              className={`py-2 px-1 text-center rounded-lg text-xs font-semibold transition-all border flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed ${
                 isActive
                   ? 'bg-[#e50914] text-white border-red-500 shadow-md shadow-red-600/40 scale-105'
-                  : 'bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 hover:text-white border-zinc-700/50'
+                  : 'bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 hover:text-white border-zinc-700/50 disabled:opacity-45'
               }`}
-              title={`Tập ${ep.name}`}
+              title={
+                !canChangeEpisode
+                  ? 'Chỉ chủ phòng Cùng xem mới được đổi tập'
+                  : `Tập ${ep.name}`
+              }
             >
               {isActive && <Play className="w-2.5 h-2.5 fill-current" />}
               <span className="truncate">Tập {ep.name}</span>
